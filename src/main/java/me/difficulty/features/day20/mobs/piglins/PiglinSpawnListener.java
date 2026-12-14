@@ -39,15 +39,14 @@ public final class PiglinSpawnListener implements Listener {
 
     /*
      * ========================================
-     * CONFIGURACION
+     * CONFIGURACION - DIA 20
      * ========================================
      */
 
     private static final int CORRUPTED_CHANCE = 50;
     private static final int EXPLOSIVE_CHANCE = 40;
 
-    // El 10% restante corresponde al Rey.
-
+    // El 10% restante corresponde al Rey Piglin.
     private static final int CHUNKS_PER_TICK = 3;
 
     private final JavaPlugin plugin;
@@ -58,23 +57,25 @@ public final class PiglinSpawnListener implements Listener {
     private final ExplosivePiglin explosive;
     private final KingPiglin king;
 
-    /*
-     * Permite mantener vanilla los Piglins
-     * creados manualmente mediante comandos,
-     * huevos o por otros plugins.
-     */
     private final NamespacedKey vanillaExemptKey;
 
     /*
-     * Evitar programar varias conversiones
-     * del mismo Piglin en Rey.
+     * Evita programar varias conversiones
+     * del mismo Piglin simultaneamente.
+     */
+    private final Set<UUID> pendingConversions =
+            new HashSet<>();
+
+    /*
+     * Evita generar varios Reyes
+     * a partir de un mismo Piglin.
      */
     private final Set<UUID> pendingKings =
             new HashSet<>();
 
     /*
-     * Cola para revisar chunks cargados
-     * sin procesarlos todos en un tick.
+     * Cola de chunks para procesarlos
+     * gradualmente.
      */
     private final Queue<Chunk> pendingChunks =
             new ArrayDeque<>();
@@ -87,9 +88,10 @@ public final class PiglinSpawnListener implements Listener {
      * CONSTRUCTOR
      * ========================================
      *
-     * Conserva los mismos parametros
+     * Conserva los parametros originales
      * utilizados por Day20Bootstrap.
      */
+
     public PiglinSpawnListener(
             DayManager dayManager,
             CustomMobRegistry registry,
@@ -114,17 +116,13 @@ public final class PiglinSpawnListener implements Listener {
                 "piglin_vanilla_exempt"
         );
 
-        /*
-         * Cuando se alcanza el dia 20,
-         * revisar los Piglins que ya
-         * estaban cargados.
-         */
         dayManager.addDayChangeListener(
                 this::onDayChange
         );
 
         /*
-         * Procesar chunks gradualmente.
+         * Procesar un maximo de
+         * tres chunks por tick.
          */
         Bukkit.getScheduler().runTaskTimer(
                 plugin,
@@ -134,14 +132,13 @@ public final class PiglinSpawnListener implements Listener {
         );
 
         /*
-         * Si el servidor inicia estando
-         * en dia 20, revisar los chunks
-         * que ya se encuentren cargados.
+         * Revisar chunks que ya esten
+         * cargados si el servidor inicia
+         * en el dia 20 o posterior.
          */
         Bukkit.getScheduler().runTask(
                 plugin,
                 () -> {
-
                     if (dayManager.isAtLeast(20)) {
                         enqueueLoadedChunks();
                     }
@@ -151,18 +148,17 @@ public final class PiglinSpawnListener implements Listener {
 
     /*
      * ========================================
-     * CONTROL DE APARICIONES MANUALES
+     * APARICIONES MANUALES
      * ========================================
      *
-     * No alterar entidades creadas mediante
-     * comandos, huevos o plugins.
+     * Los Piglins generados mediante
+     * comandos, huevos o por plugins
+     * permanecen vanilla.
      *
-     * Las apariciones NATURAL y SPAWNER
-     * seran procesadas normalmente.
-     *
-     * Los Piglins generados en Bastiones
-     * se detectan al incorporarse al mundo.
+     * NATURAL y SPAWNER continuan
+     * siendo elegibles.
      */
+
     @EventHandler(
             priority = EventPriority.HIGHEST,
             ignoreCancelled = true
@@ -187,8 +183,7 @@ public final class PiglinSpawnListener implements Listener {
         LivingEntity living = (LivingEntity) entity;
 
         /*
-         * Los mobs personalizados que ya
-         * tienen ID nunca se modifican.
+         * No marcar mobs personalizados.
          */
         if (registry.getMobId(living).isPresent()) {
             return;
@@ -223,15 +218,18 @@ public final class PiglinSpawnListener implements Listener {
      * ENTIDAD INCORPORADA AL MUNDO
      * ========================================
      *
-     * Este evento de Paper permite detectar:
+     * CORRECCION PRINCIPAL:
      *
-     * - Apariciones naturales
-     * - Entidades de Bastiones nuevos
-     * - Entidades cargadas desde chunks
-     * - Entidades provenientes de spawners
+     * Nunca ejecutar convertIfNeeded()
+     * directamente dentro de este evento.
      *
-     * No depende de CHUNK_GEN.
+     * Paper podria estar procesando
+     * la incorporacion de la entidad.
+     *
+     * Programamos la conversion
+     * para un tick posterior.
      */
+
     @EventHandler(
             priority = EventPriority.MONITOR
     )
@@ -243,17 +241,15 @@ public final class PiglinSpawnListener implements Listener {
             return;
         }
 
-        convertIfNeeded(event.getEntity());
+        scheduleConversion(event.getEntity());
     }
 
     /*
      * ========================================
-     * CARGA DE ENTIDADES EXISTENTES
+     * ENTIDADES CARGADAS DESDE DISCO
      * ========================================
-     *
-     * Respaldo para las entidades cargadas
-     * desde archivos del mundo.
      */
+
     @EventHandler
     public void onEntitiesLoad(
             EntitiesLoadEvent event
@@ -277,11 +273,10 @@ public final class PiglinSpawnListener implements Listener {
      * CARGA DE CHUNKS
      * ========================================
      *
-     * También revisamos chunks nuevos.
-     *
-     * Es importante para los Piglins
-     * incluidos en estructuras de Bastión.
+     * Permite detectar tambien Piglins
+     * existentes en los Bastiones.
      */
+
     @EventHandler
     public void onChunkLoad(
             ChunkLoadEvent event
@@ -303,6 +298,7 @@ public final class PiglinSpawnListener implements Listener {
      * CAMBIO AL DIA 20
      * ========================================
      */
+
     private void onDayChange(
             int previous,
             int current
@@ -321,9 +317,10 @@ public final class PiglinSpawnListener implements Listener {
 
     /*
      * ========================================
-     * PROGRAMAR REVISION DE CHUNK
+     * PROGRAMAR REVISION DE CHUNKS
      * ========================================
      */
+
     private void scheduleChunk(Chunk chunk) {
 
         Bukkit.getScheduler().runTaskLater(
@@ -367,16 +364,20 @@ public final class PiglinSpawnListener implements Listener {
 
     private String getChunkKey(Chunk chunk) {
 
-        return chunk.getWorld().getUID() +
-                ":" + chunk.getX() +
-                ":" + chunk.getZ();
+        return chunk.getWorld().getUID()
+                + ":" + chunk.getX()
+                + ":" + chunk.getZ();
     }
 
     /*
      * ========================================
-     * PROCESAR COLA
+     * PROCESAR CHUNKS
      * ========================================
+     *
+     * No forzar la carga de chunks
+     * ni generar entidades adicionales.
      */
+
     private void processPendingChunks() {
 
         if (!dayManager.isAtLeast(20)) {
@@ -402,25 +403,135 @@ public final class PiglinSpawnListener implements Listener {
                 continue;
             }
 
-            /*
-             * Solo entidades que ya
-             * pertenecen a este chunk.
-             *
-             * No se buscan ubicaciones
-             * lejanas ni se fuerzan cargas.
-             */
             for (Entity entity : chunk.getEntities()) {
 
-                convertIfNeeded(entity);
+                /*
+                 * Todas las rutas utilizan
+                 * la misma conversion segura.
+                 */
+                scheduleConversion(entity);
             }
         }
     }
 
     /*
      * ========================================
-     * CONVERTIR ENTIDAD SI ES NECESARIO
+     * PROGRAMAR CONVERSION SEGURA
      * ========================================
+     *
+     * Se usa tanto para entidades nuevas
+     * como para entidades de chunks.
+     *
+     * Evita conversiones simultaneas
+     * del mismo UUID.
      */
+
+    private void scheduleConversion(Entity entity) {
+
+        if (!dayManager.isAtLeast(20)) {
+            return;
+        }
+
+        if (!isNether(entity.getWorld())) {
+            return;
+        }
+
+        if (!(entity instanceof LivingEntity living)) {
+            return;
+        }
+
+        if (!(living instanceof Piglin)
+                && !(living instanceof PiglinBrute)) {
+            return;
+        }
+
+        /*
+         * No convertir mobs personalizados.
+         */
+        if (registry.getMobId(living).isPresent()) {
+            return;
+        }
+
+        /*
+         * No convertir Piglins manuales.
+         */
+        if (living.getPersistentDataContainer().has(
+                vanillaExemptKey,
+                PersistentDataType.BYTE
+        )) {
+            return;
+        }
+
+        UUID uuid = living.getUniqueId();
+
+        if (pendingKings.contains(uuid)) {
+            return;
+        }
+
+        /*
+         * Si ya hay una tarea pendiente,
+         * no crear otra.
+         */
+        if (!pendingConversions.add(uuid)) {
+            return;
+        }
+
+        /*
+         * CORRECCION:
+         * Posponer hasta el siguiente tick.
+         */
+        Bukkit.getScheduler().runTask(
+                plugin,
+                () -> {
+
+                    try {
+
+                        if (!dayManager.isAtLeast(20)) {
+                            return;
+                        }
+
+                        /*
+                         * Buscar la entidad actual
+                         * y verificar que sigue viva
+                         * e incorporada al mundo.
+                         */
+                        Entity current = Bukkit.getEntity(uuid);
+
+                        if (current == null
+                                || !current.isValid()
+                                || current.isDead()) {
+                            return;
+                        }
+
+                        convertIfNeeded(current);
+
+                    } catch (Exception exception) {
+
+                        plugin.getLogger().log(
+                                Level.SEVERE,
+                                "Error convirtiendo Piglin "
+                                        + uuid,
+                                exception
+                        );
+
+                    } finally {
+
+                        pendingConversions.remove(uuid);
+                    }
+                }
+        );
+    }
+
+    /*
+     * ========================================
+     * CONVERSION DE PIGLINS
+     * ========================================
+     *
+     * Este metodo ya no se ejecuta
+     * directamente durante
+     * EntityAddToWorldEvent.
+     */
+
     private void convertIfNeeded(Entity entity) {
 
         if (!dayManager.isAtLeast(20)) {
@@ -435,39 +546,39 @@ public final class PiglinSpawnListener implements Listener {
             return;
         }
 
-        /*
-         * Solo Piglins y Piglins Brutos.
-         */
         if (!(living instanceof Piglin)
                 && !(living instanceof PiglinBrute)) {
             return;
         }
 
+        if (!living.isValid() || living.isDead()) {
+            return;
+        }
+
         /*
-         * Nunca volver a aplicar una
-         * configuracion personalizada.
+         * Nunca configurar dos veces
+         * el mismo mob personalizado.
          */
         if (registry.getMobId(living).isPresent()) {
             return;
         }
 
         /*
-         * Respetar entidades manuales
-         * que fueron marcadas anteriormente.
+         * Respetar apariciones manuales.
          */
         if (living.getPersistentDataContainer().has(
                 vanillaExemptKey,
                 PersistentDataType.BYTE
         )) {
-
             return;
         }
 
         /*
-         * ========================================
+         * ====================================
          * PIGLIN BRUTO: 100% REY
-         * ========================================
+         * ====================================
          */
+
         if (living instanceof PiglinBrute brute) {
 
             king.apply(brute);
@@ -475,27 +586,32 @@ public final class PiglinSpawnListener implements Listener {
         }
 
         /*
-         * ========================================
+         * ====================================
          * PIGLIN NORMAL
-         * ========================================
+         * ====================================
          */
+
         Piglin piglin = (Piglin) living;
 
-        /*
-         * Todos los Piglins personalizados
-         * seran adultos.
-         */
-        piglin.setAdult();
+        UUID uuid = piglin.getUniqueId();
 
-        if (pendingKings.contains(
-                piglin.getUniqueId()
-        )) {
-
+        if (pendingKings.contains(uuid)) {
             return;
         }
 
         /*
-         * Distribucion:
+         * Solo cambiar su edad
+         * si todavia es bebe.
+         *
+         * Ahora se realiza despues de
+         * incorporar el mob al mundo.
+         */
+        if (!piglin.isAdult()) {
+            piglin.setAdult();
+        }
+
+        /*
+         * Probabilidades:
          *
          * 0-49  = Corrupto  (50%)
          * 50-89 = Explosivo (40%)
@@ -519,22 +635,21 @@ public final class PiglinSpawnListener implements Listener {
         }
 
         /*
-         * Para el Rey necesitamos una
-         * entidad PiglinBrute real.
-         *
-         * La sustitucion se realiza en
-         * el siguiente tick para no
-         * eliminar la entidad mientras
-         * esta siendo incorporada al mundo.
+         * El Rey necesita convertirse
+         * en una entidad PiglinBrute.
          */
         scheduleKingConversion(piglin);
     }
 
     /*
      * ========================================
-     * CONVERTIR PIGLIN NORMAL EN REY
+     * CONVERTIR PIGLIN EN REY
      * ========================================
+     *
+     * Mantener la sustitucion segura
+     * que ya utilizaba el proyecto.
      */
+
     private void scheduleKingConversion(
             Piglin piglin
     ) {
@@ -551,11 +666,6 @@ public final class PiglinSpawnListener implements Listener {
 
                     try {
 
-                        /*
-                         * Si el dia cambio o
-                         * el Piglin desaparecio,
-                         * cancelar la conversion.
-                         */
                         if (!dayManager.isAtLeast(20)) {
                             return;
                         }
@@ -572,7 +682,6 @@ public final class PiglinSpawnListener implements Listener {
                         if (registry.getMobId(
                                 piglin
                         ).isPresent()) {
-
                             return;
                         }
 
@@ -581,21 +690,27 @@ public final class PiglinSpawnListener implements Listener {
                                         vanillaExemptKey,
                                         PersistentDataType.BYTE
                                 )) {
-
                             return;
                         }
 
                         Location location =
                                 piglin.getLocation().clone();
 
+                        World world = location.getWorld();
+
+                        if (world == null) {
+                            return;
+                        }
+
                         /*
-                         * Primero generar el Rey.
+                         * Crear primero el nuevo Rey.
                          *
-                         * Su ID personalizado
-                         * se asigna antes de
-                         * incorporarse al mundo.
+                         * El consumidor king::apply
+                         * configura al PiglinBrute
+                         * antes de incorporarlo
+                         * al mundo.
                          */
-                        location.getWorld().spawn(
+                        PiglinBrute newKing = world.spawn(
                                 location,
                                 PiglinBrute.class,
                                 CreatureSpawnEvent
@@ -604,10 +719,23 @@ public final class PiglinSpawnListener implements Listener {
                         );
 
                         /*
-                         * Eliminar el Piglin
-                         * original solamente
-                         * despues de crear
-                         * correctamente al Rey.
+                         * No eliminar el Piglin
+                         * original si el Rey
+                         * no pudo incorporarse.
+                         */
+                        if (!newKing.isValid()) {
+
+                            plugin.getLogger().warning(
+                                    "No se pudo generar "
+                                            + "Rey Piglin en "
+                                            + location
+                            );
+
+                            return;
+                        }
+
+                        /*
+                         * Sustitucion completada.
                          */
                         piglin.remove();
 
@@ -615,8 +743,8 @@ public final class PiglinSpawnListener implements Listener {
 
                         plugin.getLogger().log(
                                 Level.SEVERE,
-                                "Error convirtiendo " +
-                                        "Piglin en Rey.",
+                                "Error convirtiendo "
+                                        + "Piglin en Rey.",
                                 exception
                         );
 
@@ -633,6 +761,7 @@ public final class PiglinSpawnListener implements Listener {
      * COMPROBAR DIMENSION
      * ========================================
      */
+
     private boolean isNether(World world) {
 
         return world != null
